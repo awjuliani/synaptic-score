@@ -64,7 +64,6 @@ export function KeyConcepts() {
   return (
     <section aria-labelledby="key-concepts-title" className="panel key-concepts">
       <div className="key-concepts-heading">
-        <p className="eyebrow">Before the glossary</p>
         <h2 id="key-concepts-title">Key Concepts</h2>
       </div>
       <dl className="key-concepts-list">

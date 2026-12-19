@@ -1,5 +1,5 @@
-import { Activity, CircleOff, Gauge, KeyRound, Recycle, Sparkles } from "lucide-react";
-import { useState, type CSSProperties } from "react";
+import { Activity, CircleOff, Gauge, Shield, KeyRound, Recycle, Sparkles } from "lucide-react";
+import { useState, type CSSProperties, type KeyboardEvent } from "react";
 import { interventionProfiles } from "../simulation/profiles";
 import type { InterventionId, SimulationParams } from "../simulation/types";
 import { drugBindingSecondsControl, interventionAccentColors } from "./synapseVisualModel";
@@ -52,6 +52,7 @@ const icons = {
   baseline: Activity,
   reuptake_inhibitor: Recycle,
   releaser: Sparkles,
+  maoi: Shield,
   agonist: KeyRound,
   antagonist: CircleOff,
   pam: Gauge
@@ -61,6 +62,7 @@ const interventionOrder: InterventionId[] = [
   "baseline",
   "reuptake_inhibitor",
   "releaser",
+  "maoi",
   "agonist",
   "antagonist",
   "pam"
@@ -69,13 +71,17 @@ const interventionOrder: InterventionId[] = [
 const modeledSignalCopy = {
   baseline: {
     detail:
-      "Transmitter pulses cross the synaptic cleft, briefly activate open receptors, and can then be cleared by reuptake transporters.",
+      "Transmitter pulses cross the synaptic cleft, briefly activate open receptors, and can return through transporters for recycling or breakdown by MAO-A.",
     title: "Baseline transmission"
   },
   reuptake_inhibitor: {
     detail:
       "Blocked transporters cannot reuptake returning transmitter, so missed clearance can leave the same molecule available for additional receptor encounters.",
     title: "Reuptake blockade"
+  },
+  maoi: {
+    detail: interventionProfiles.maoi.mechanism,
+    title: "Monoamine oxidase inhibitor"
   },
   releaser: {
     detail:
@@ -119,20 +125,56 @@ export function ControlsPanel({
   const drugBindingTimeControl = controls.find((control) => control.key === "drugBindingSeconds");
   const [hoveredIntervention, setHoveredIntervention] = useState<InterventionId | null>(null);
 
+  function navigateInterventions(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Escape") {
+      setHoveredIntervention(null);
+      return;
+    }
+    const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+    const index = interventionOrder.indexOf(selected);
+    const last = buttons.length - 1;
+    let next: number;
+    switch (event.key) {
+      case "ArrowRight":
+      case "ArrowDown":
+        next = index === last ? 0 : index + 1;
+        break;
+      case "ArrowLeft":
+      case "ArrowUp":
+        next = index === 0 ? last : index - 1;
+        break;
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = last;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    buttons[next].focus();
+    if (next !== index) onSelectIntervention(interventionOrder[next]);
+  }
+
   const renderControl = (control: ControlDefinition, options?: { reserved?: boolean }) => {
     const value = params[control.key];
     const reserved = Boolean(options?.reserved);
+    const label =
+      selected === "maoi" && control.key === "moleculesPerPulse"
+        ? "Base particles per pulse"
+        : control.label;
     const ControlContainer = reserved ? "div" : "label";
 
     return (
       <ControlContainer className="control-row" key={control.key}>
         <span>
-          <strong>{control.label}</strong>
+          <strong>{label}</strong>
           <small>{control.format(value)}</small>
         </span>
         <input
           aria-hidden={reserved ? true : undefined}
-          aria-label={reserved ? undefined : control.label}
+          aria-label={reserved ? undefined : label}
           disabled={reserved}
           max={control.max}
           min={control.min}
@@ -144,6 +186,7 @@ export function ControlsPanel({
                   [control.key]: Number(event.target.value)
                 })
           }
+          aria-valuetext={control.format(value)}
           step={control.step}
           tabIndex={reserved ? -1 : undefined}
           type="range"
@@ -161,7 +204,12 @@ export function ControlsPanel({
       </div>
       <div className="intervention-section">
         <p className="selector-label">Select drug intervention</p>
-        <div className="intervention-grid" role="radiogroup" aria-label="Drug intervention classes">
+        <div
+          className="intervention-grid"
+          role="radiogroup"
+          onKeyDown={navigateInterventions}
+          aria-label="Drug intervention classes"
+        >
           {interventionOrder.map((id) => {
             const profile = interventionProfiles[id];
             const Icon = icons[id];
@@ -184,6 +232,7 @@ export function ControlsPanel({
                   aria-checked={isActive}
                   className="intervention-button"
                   onClick={() => onSelectIntervention(id)}
+                  tabIndex={isActive ? 0 : -1}
                   role="radio"
                   style={{ "--accent": interventionAccentColors[id] } as CSSProperties}
                   type="button"
@@ -207,6 +256,7 @@ export function ControlsPanel({
           })}
         </div>
       </div>
+      <p className="intervention-caption">{modeledSignalCopy[selected].detail}</p>
       {interventionStrengthControl ? (
         <div
           aria-hidden={selected === "baseline" ? true : undefined}

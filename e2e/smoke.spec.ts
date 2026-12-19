@@ -111,8 +111,14 @@ test("visualizer loads and responds on desktop", async ({ page }) => {
     /Transporter-mediated efflux/i
   );
   await expect(page.getByLabel("Intervention strength")).toBeVisible();
-  await expect(page.getByRole("radio", { name: /^maoi\b/i })).toHaveCount(0);
-  await expect(page.locator(".mao-enzyme")).toHaveCount(0);
+  await page.getByRole("radio", { name: /^maoi\b/i }).click();
+  await expect(page.locator(".synapse-stage .mao-enzyme")).toHaveCount(2);
+  await expect(page.locator(".synapse-stage")).toBeInViewport({ ratio: 0.95 });
+  await expect(page.locator(".synapse-stage .mitochondrion")).toBeInViewport({ ratio: 0.95 });
+  await expect(page.locator(".synapse-stage .mao-enzyme[data-bound=true]").first()).toBeVisible();
+  await expect(page.locator(".synapse-stage .transmitter-reserve circle").first()).toBeVisible({
+    timeout: 8000
+  });
 
   await page.getByRole("radio", { name: /^agonist\b/i }).click();
   await expect(page.getByRole("radio", { name: /^agonist\b/i })).toContainText(
@@ -205,4 +211,26 @@ test("desktop simulator and staff shell matches controls panel height", async ({
   expect(layout.introBottom).toBeLessThan(layout.sceneTop);
   expect(Math.abs(layout.sceneHeight - layout.controlsHeight)).toBeLessThan(2);
   expect(layout.timelineHeight).toBeGreaterThan(126);
+});
+
+test("phone keeps the same anatomy in view when selecting an intervention", async ({
+  page
+}, testInfo) => {
+  test.skip(testInfo.project.name !== "mobile", "touch layout");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(page.locator(".note-timeline")).toBeInViewport({ ratio: 0.95 });
+  const anatomy = page.locator(".synapse-stage .mitochondrion");
+  const initial = await anatomy.boundingBox();
+  await page.getByRole("radio", { name: /^maoi/i }).tap();
+  await expect(page.locator(".intervention-tooltip")).not.toBeVisible();
+  await expect(page.locator(".intervention-caption")).toContainText("Moclobemide");
+  await page.getByRole("radio", { name: /^agonist/i }).tap();
+  await expect(anatomy).toBeInViewport({ ratio: 0.95 });
+  expect((await anatomy.boundingBox())!.width).toBeCloseTo(initial!.width);
+  expect((await anatomy.boundingBox())!.x).toBeCloseTo(initial!.x);
+  const buttons = await page
+    .locator(".topline-button")
+    .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().top));
+  expect(new Set(buttons).size).toBe(1);
 });

@@ -41,7 +41,7 @@ describe("App", () => {
     expect(screen.getByRole("heading", { name: /synaptic score/i })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /baseline/i })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /^reuptake\b/i })).toBeInTheDocument();
-    expect(screen.queryByRole("radio", { name: /maoi/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /maoi/i })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /pam/i })).toBeInTheDocument();
     expect(screen.getByText(/select drug intervention/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/particles per pulse/i)).toBeInTheDocument();
@@ -91,7 +91,7 @@ describe("App", () => {
 
     expect(screen.getByText(/qualitative, not-to-scale teaching model/i)).toBeInTheDocument();
     expect(screen.getByText(/its controls shape the animation only/i)).toBeInTheDocument();
-    expect(screen.getByText(/rather than neuronal firing/i)).toBeInTheDocument();
+    expect(screen.getByText(/do not use it for medical guidance/i)).toBeInTheDocument();
     expect(screen.queryByText(/these settings shape the visualization/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/conceptual animation—not to scale/i)).not.toBeInTheDocument();
     expect(screen.getByText(/developed by/i)).toBeInTheDocument();
@@ -183,6 +183,9 @@ describe("App", () => {
       "Synaptic cleft",
       "Dendrite",
       "Synaptic vesicle",
+      "Mitochondrion and MAO-A",
+      "Transmitter reserve",
+      "Monoamine oxidase inhibitor (MAOI)",
       "Open receptor",
       "Active receptor",
       "Antagonist-bound receptor",
@@ -821,12 +824,90 @@ describe("App", () => {
     });
   });
 
-  it("does not render removed MAO/MAOI elements or copy", () => {
-    render(<App />);
+  it("selects reversible MAO-A inhibition and explains the base pulse size", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    expect(container.querySelectorAll(".synapse-stage .mao-enzyme")).toHaveLength(2);
+    await user.click(screen.getByRole("radio", { name: /^maoi/i }));
+    expect(screen.getByRole("tooltip")).toHaveTextContent(/moclobemide/i);
+    expect(screen.getByLabelText(/base particles per pulse/i)).toHaveValue("6");
+    expect(screen.getByLabelText(/drug binding time/i)).toBeEnabled();
+    expect(container.querySelector("[data-glossary-entry='molecule-maoi']")).toHaveTextContent(
+      "Moclobemide"
+    );
+    await user.click(screen.getByRole("radio", { name: /^releaser/i }));
+    expect(container.querySelector(".synapse-stage .intracellular")).toBeNull();
+    expect(container.querySelectorAll(".synapse-stage .mao-enzyme")).toHaveLength(2);
+    expect(container.querySelector(".synapse-stage [data-ligand-kind='maoi']")).toBeNull();
+  });
 
-    expect(screen.queryByRole("radio", { name: /maoi/i })).not.toBeInTheDocument();
-    expect(screen.queryByText(/MAO/i)).not.toBeInTheDocument();
-    expect(document.querySelector(".mao-enzyme")).toBeNull();
+  it("shows degradation in baseline and loads spared particles into later vesicles", () => {
+    const frame = simulateTransmission(defaultParams);
+    const scene = (selected: InterventionId, currentTime: number) => (
+      <SynapseScene
+        currentTime={currentTime}
+        drugStrength={0.5}
+        frame={frame}
+        moleculesPerPulse={6}
+        onToggleTheme={() => undefined}
+        selected={selected}
+        themeMode="light"
+      />
+    );
+    const { container, rerender } = render(scene("baseline", 1.55));
+    expect(container.querySelector(".metabolites")).toBeInTheDocument();
+    rerender(scene("maoi", 1.55));
+    expect(container.querySelector(".mao-enzyme[data-bound=true]")).toBeInTheDocument();
+    expect(container.querySelector(".intracellular-transmitter.spared")).toBeInTheDocument();
+    const time = frame.eventMarkers[3] + 0.12;
+    rerender(scene("maoi", time));
+    const pulse = buildVisualState(frame, time, 6, {
+      id: "maoi",
+      strength: 0.5
+    }).presynaptic!.pulses.at(-1)!;
+    expect(pulse.count).toBeGreaterThan(6);
+    expect(container.querySelectorAll(".vesicle-transmitter")).toHaveLength(pulse.count);
+    rerender(scene("baseline", time));
+    expect(container.querySelectorAll(".vesicle-transmitter")).toHaveLength(6);
+  });
+
+  it("moves focus and selection together within the intervention group", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const radio = (name: RegExp) => screen.getByRole("radio", { name });
+    await user.click(radio(/^baseline/i));
+    await user.keyboard("{ArrowDown}");
+    expect(radio(/^reuptake/i)).toHaveFocus();
+    expect(radio(/^reuptake/i)).toHaveAttribute("aria-checked", "true");
+    await user.keyboard("{Home}{ArrowLeft}");
+    expect(radio(/^pam/i)).toHaveFocus();
+    await user.keyboard("{ArrowRight}{Escape}");
+    expect(radio(/^baseline/i)).toHaveFocus();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.getAllByRole("radio").filter((el) => el.tabIndex === 0)).toHaveLength(1);
+  });
+
+  it("clears history on a restart and accepts new notes immediately on the same intervention", () => {
+    const frame = simulateTransmission(defaultParams);
+    const scene = (currentTime: number, run: number) => (
+      <SynapseScene
+        currentTime={currentTime}
+        run={run}
+        drugStrength={0.5}
+        frame={frame}
+        moleculesPerPulse={6}
+        onToggleTheme={() => undefined}
+        selected="maoi"
+        themeMode="light"
+      />
+    );
+    const { container, rerender } = render(scene(0, 0));
+    for (let t = 1; t < 9; t += 0.4) rerender(scene(t, 0));
+    expect(container.querySelector(".timeline-note")).toBeInTheDocument();
+    rerender(scene(0, 1));
+    expect(container.querySelector(".timeline-note")).toBeNull();
+    for (let t = 1; t < 4; t += 0.4) rerender(scene(t, 1));
+    expect(container.querySelector(".timeline-note")).toBeInTheDocument();
   });
 
   it("updates control values from intervention sliders", async () => {

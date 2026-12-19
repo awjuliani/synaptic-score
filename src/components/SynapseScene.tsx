@@ -1,5 +1,7 @@
+import { pulseAge } from "../simulation/model";
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -26,6 +28,9 @@ import {
   boutonCenter,
   boutonRadius,
   buildVisualState,
+  fusionSite,
+  reserveCenter,
+  smoothStep,
   dendriteCenter,
   dendriteRadius,
   ligandColors,
@@ -43,9 +48,18 @@ import {
   type VisualMolecule
 } from "./synapseVisualModel";
 
+import {
+  Mitochondrion,
+  PresynapticScene,
+  intracellularTooltip,
+  reservePosition
+} from "./PresynapticScene";
+import type { PresynapticState } from "./presynapticModel";
+
 export { getReceptorRenderColors } from "./SynapseGlyphs";
 
 interface SynapseSceneProps {
+  run?: number;
   drugBindingSeconds?: number;
   drugStrength: number;
   frame: SimulationFrame;
@@ -84,7 +98,7 @@ function drawTransmitters(
     }
     context.fill();
 
-    context.globalAlpha = molecule.alpha * 0.78;
+    context.globalAlpha = molecule.alpha * 0.95;
     context.strokeStyle = "rgba(255,255,255,0.88)";
     context.lineWidth = molecule.ligandKind === "transmitter" ? 1.9 : 2.2;
     context.stroke();
@@ -116,7 +130,6 @@ interface TimelineSustain {
 }
 
 interface TimelineHistoryClock {
-  baseTime: number;
   lastTime: number;
   notes: Map<string, TimelineHistoryEntry>;
   scopeKey: string;
@@ -124,8 +137,12 @@ interface TimelineHistoryClock {
 }
 
 interface ReleaseVesicle {
+  count: number;
+  spread: number;
+  loading: number;
+  stored: { x: number; y: number }[];
   alpha: number;
-  contentAlpha: number;
+  loaded: boolean;
   fusion: number;
   id: string;
   radius: number;
@@ -160,17 +177,12 @@ interface SustainedTone {
   oscillator: OscillatorNode;
 }
 
-const releaseSite = {
-  x: boutonCenter.x + boutonRadius - 10,
-  y: synapseCenterY
-};
-
-const timelineViewBox = {
+const fullStaff = {
   height: 126,
-  plotLeft: 58,
-  plotRight: 906,
+  plotLeft: 28,
+  plotRight: 928,
   staffGap: 18,
-  staffTop: 39,
+  staffTop: 41,
   width: 960
 };
 const sceneCanvasViewBox = {
@@ -238,7 +250,7 @@ type DendriteActivationSustain = Pick<SignalSustain, "age" | "id" | "intensity" 
 
 const getReceptorActivationCenter = (slotIndex: number, progress: number) => {
   const slot = receptorSlots[slotIndex] ?? receptorSlots[Math.floor(receptorSlots.length / 2)];
-  const inwardDistance = 54 + easeOutCubic(progress) * 58;
+  const inwardDistance = 28 + easeOutCubic(progress) * 33;
 
   return {
     x: slot.x + slot.inwardNormal.x * inwardDistance,
@@ -268,7 +280,7 @@ export const getDendriteActivationGlowSpec = (
       const enhanced = intensity > 1.05;
       const enhancement = Math.max(0, intensity - 1);
       const intensityScale = 1 + Math.min(0.9, enhancement * 0.42);
-      const opacity = clamp(0.18 * envelope * (0.72 + alphaScale * 0.28) * intensityScale, 0, 0.38);
+      const opacity = clamp(0.29 * envelope * (0.72 + alphaScale * 0.28) * intensityScale, 0, 0.38);
 
       if (opacity <= 0.005) {
         return null;
@@ -280,7 +292,7 @@ export const getDendriteActivationGlowSpec = (
         enhanced,
         id: note.id,
         opacity,
-        radius: 58 + easeOutCubic(progress) * 122 + Math.min(26, enhancement * 18)
+        radius: 34 + easeOutCubic(progress) * 48 + Math.min(26, enhancement * 18)
       };
     })
     .filter((pulse): pulse is DendriteActivationGlowPulse => pulse !== null);
@@ -289,7 +301,7 @@ export const getDendriteActivationGlowSpec = (
     .map((sustain): DendriteActivationGlowPulse | null => {
       const alpha = sustain.alpha ?? 1;
       const breath = 0.74 + Math.sin(sustain.age * 7.2) * 0.12;
-      const opacity = clamp(0.32 * alpha * Math.max(1, sustain.intensity) * breath, 0, 0.38);
+      const opacity = clamp(0.48 * alpha * Math.max(1, sustain.intensity) * breath, 0, 0.38);
 
       if (opacity <= 0.005) {
         return null;
@@ -301,7 +313,7 @@ export const getDendriteActivationGlowSpec = (
         enhanced: sustain.intensity > 1.05,
         id: sustain.id,
         opacity,
-        radius: 118 + breath * 28
+        radius: 62 + breath * 22
       };
     })
     .filter((pulse): pulse is DendriteActivationGlowPulse => pulse !== null);
@@ -317,8 +329,8 @@ export const getDendriteActivationGlowSpec = (
   );
 
   return {
-    baseOpacity: clamp(activationLoad * 0.34, 0, 0.34),
-    enhancedOpacity: clamp(enhancedLoad * 0.46, 0, 0.24),
+    baseOpacity: clamp(activationLoad * 0.08, 0, 0.08),
+    enhancedOpacity: clamp(enhancedLoad * 0.13, 0, 0.1),
     intensity: activationLoad,
     pulses
   };
@@ -357,10 +369,9 @@ export const resizeMoleculeCanvasForDisplay = (
 };
 
 const getVesicleTransmitters = (vesicle: ReleaseVesicle) => {
-  const count = 1 + Math.floor(seeded(vesicle.seed + 21) * 3);
-  const radii = Array.from(
-    { length: count },
-    (_, index) => 4.4 + seeded(vesicle.seed + 43 + index * 13) * 1.8
+  const { count } = vesicle;
+  const radii = Array.from({ length: count }, (_, index) =>
+    count >= 5 ? 4.4 : 4.4 + seeded(vesicle.seed + 43 + index * 13) * 1.8
   );
   const largestRadius = Math.max(...radii);
   const baseAngle = seeded(vesicle.seed + 59) * Math.PI * 2;
@@ -371,11 +382,15 @@ const getVesicleTransmitters = (vesicle: ReleaseVesicle) => {
     const angle = baseAngle + (index / count) * Math.PI * 2;
     const jitter = count === 1 ? 0 : (seeded(vesicle.seed + 71 + index * 17) - 0.5) * 1.4;
 
+    const start = vesicle.stored[index];
+    const x = vesicle.x + Math.cos(angle) * (ringRadius + jitter) * vesicle.spread;
+    const y = vesicle.y + Math.sin(angle) * (ringRadius + jitter) * vesicle.spread;
     return {
       id: `${vesicle.id}-transmitter-${index}`,
       radius,
-      x: vesicle.x + Math.cos(angle) * (ringRadius + jitter),
-      y: vesicle.y + Math.sin(angle) * (ringRadius + jitter)
+      alpha: start ? 0.8 : vesicle.loading * 0.8,
+      x: start ? lerp(start.x, x, vesicle.loading) : x,
+      y: start ? lerp(start.y, y, vesicle.loading) : y
     };
   });
 };
@@ -407,7 +422,7 @@ export const getSignalToneAudioSpec = (note: Pick<SignalNote, "intensity">) => {
   };
 };
 
-const playSignalTone = (audioContext: AudioContext, note: SignalNote) => {
+const playSignalTone = (audioContext: AudioContext, note: SignalNote, playing: Set<GainNode>) => {
   const frequency = receptorFrequencies[note.slotIndex] ?? receptorFrequencies[2];
   const now = audioContext.currentTime;
   const { duration, peakGain } = getSignalToneAudioSpec(note);
@@ -423,8 +438,10 @@ const playSignalTone = (audioContext: AudioContext, note: SignalNote) => {
   oscillator.connect(gain);
   gain.connect(audioContext.destination);
   oscillator.start(now);
+  playing.add(gain);
   oscillator.stop(now + duration + 0.04);
   oscillator.onended = () => {
+    playing.delete(gain);
     oscillator.disconnect();
     gain.disconnect();
   };
@@ -507,14 +524,6 @@ const prunePlayedNoteIds = (playedNoteIds: Set<string>, currentCycle: number) =>
     })
   );
 
-const getRepeatingEventAge = (currentTime: number, marker: number, duration: number) => {
-  if (currentTime < marker) {
-    return Number.POSITIVE_INFINITY;
-  }
-
-  return (currentTime - marker) % duration;
-};
-
 const getBoutonMembraneXAtY = (y: number) => {
   const dy = y - boutonCenter.y;
 
@@ -571,58 +580,58 @@ const isInsideDendrite = (sceneX: number, sceneY: number) => {
   return distance(sceneX, sceneY, dendriteCenter.x, dendriteCenter.y) <= dendriteRadius;
 };
 
-const buildReleaseVesicles = (frame: SimulationFrame, currentTime: number): ReleaseVesicle[] => {
-  const vesicleWindowSeconds = synapseVisualTiming.releaseDelaySeconds + 0.44;
-  const vesiclesPerPulse = 3;
-
+const buildReleaseVesicles = (
+  frame: SimulationFrame,
+  currentTime: number,
+  baseCount: number,
+  presynaptic?: PresynapticState
+): ReleaseVesicle[] => {
+  const delay = synapseVisualTiming.releaseDelaySeconds;
   return frame.eventMarkers.flatMap((marker) => {
-    const age = getRepeatingEventAge(currentTime, marker, frame.duration);
-
-    if (age > vesicleWindowSeconds) {
-      return [];
-    }
-
-    return Array.from({ length: vesiclesPerPulse }, (_, index): ReleaseVesicle | null => {
-      const localAge = age - index * 0.055;
+    const age = pulseAge(frame, currentTime, marker);
+    if (age > delay + 0.38) return [];
+    const pulse = presynaptic?.pulses.find(
+      (p) => p.marker === marker && currentTime - p.at <= delay + 0.38
+    );
+    const count = pulse?.count ?? baseCount;
+    const vesicles = Math.min(count, 3);
+    const progress = smoothStep(age / delay);
+    const fadeOut = 1 - smoothStep((age - delay) / 0.38);
+    const alpha = smoothStep(age / 0.09) * fadeOut;
+    return Array.from({ length: vesicles }, (_, index): ReleaseVesicle => {
+      const target = fusionSite(index, vesicles);
+      const first = Math.ceil((index * count) / vesicles);
+      const size = Math.ceil(((index + 1) * count) / vesicles) - first;
+      const stored = pulse
+        ? Array.from(
+            { length: Math.min(size, Math.max(0, pulse.recycled + pulse.spared - first)) },
+            (_, offset) => reservePosition(pulse.reserveAfterLoading + first + offset, pulse.at)
+          )
+        : [];
       const seed = Math.round(marker * 1000) + index * 137;
-
-      if (localAge < 0 || localAge > vesicleWindowSeconds) {
-        return null;
-      }
-
-      const progress = easeOutCubic(localAge / synapseVisualTiming.releaseDelaySeconds);
-      const fadeIn = clamp(localAge / 0.12);
-      const fadeOut = clamp((vesicleWindowSeconds - localAge) / 0.32);
-      const alpha = 0.36 * fadeIn * fadeOut;
-      const contentAlpha =
-        age < synapseVisualTiming.releaseDelaySeconds
-          ? alpha * clamp((synapseVisualTiming.releaseDelaySeconds - age) / 0.04)
-          : 0;
-      const membraneOffset =
-        (index - (vesiclesPerPulse - 1) / 2) * 56 + (seeded(seed + 4) - 0.5) * 22;
-      const targetY = releaseSite.y + membraneOffset;
-      const targetX = getBoutonMembraneXAtY(targetY) - 7 + (seeded(seed + 3) - 0.5) * 4;
-      const startX = targetX - 78 - seeded(seed + 1) * 34;
-      const startY = targetY + (seeded(seed + 2) - 0.5) * 62;
-      const drift =
-        Math.sin(localAge * 8.4 + seeded(seed + 5) * Math.PI * 2) * 5.5 * (1 - progress);
-
       return {
         alpha,
-        contentAlpha,
-        fusion:
-          clamp((localAge - (synapseVisualTiming.releaseDelaySeconds - 0.08)) / 0.16) * fadeOut,
+        count: size,
+        stored,
+        loading: smoothStep(age / 0.1),
+        loaded: age < delay,
+        fusion: smoothStep((age - delay + 0.09) / 0.14) * fadeOut,
         id: `vesicle-${marker.toFixed(3)}-${index}`,
-        radius: 13 + seeded(seed + 6) * 3,
+        radius: 16.5,
         seed,
-        x: lerp(startX, targetX, progress),
-        y: lerp(startY, targetY, progress) + drift
+        x: lerp(reserveCenter.x, target.x, progress),
+        y: lerp(reserveCenter.y, target.y, smoothStep(age / (delay * 0.8))),
+        spread: smoothStep(age / 0.12) * (1 - smoothStep((age - delay + 0.08) / 0.08))
       };
-    }).filter((vesicle): vesicle is ReleaseVesicle => vesicle !== null);
+    });
   });
 };
 
 const ligandTooltipCopy = {
+  maoi: {
+    title: "Moclobemide",
+    body: "A reversible inhibitor of MAO-A inside the presynaptic neuron."
+  },
   agonist: {
     body: "A drug ligand that activates a receptor directly after docking.",
     title: "Agonist molecule"
@@ -740,6 +749,9 @@ const makeTooltip = (
     };
   }
 
+  const intracellular = intracellularTooltip(sceneX, sceneY, visualState.presynaptic);
+  if (intracellular) return { ...position, ...intracellular };
+
   const allostericSite = receptorSlots.find(
     (slot) => distance(sceneX, sceneY, slot.allosteric.x, slot.allosteric.y) <= 18
   );
@@ -852,7 +864,6 @@ function useReceptorTimelineSignals(
   scopeKey: string
 ): { notes: TimelineNote[]; sustains: TimelineSustain[] } {
   const historyRef = useRef<TimelineHistoryClock>({
-    baseTime: 0,
     lastTime: currentTime,
     notes: new Map(),
     scopeKey,
@@ -860,20 +871,14 @@ function useReceptorTimelineSignals(
   });
   const history = historyRef.current;
 
-  if (history.scopeKey !== scopeKey) {
-    history.baseTime = 0;
+  if (history.scopeKey !== scopeKey || currentTime < history.lastTime) {
     history.lastTime = currentTime;
     history.notes.clear();
     history.sustains.clear();
     history.scopeKey = scopeKey;
   }
 
-  if (currentTime < history.lastTime - duration * 0.5) {
-    history.baseTime += duration;
-  }
-
   history.lastTime = currentTime;
-  const absoluteNow = history.baseTime + currentTime;
 
   signalNotes.forEach((note) => {
     if (history.notes.has(note.id)) {
@@ -881,7 +886,7 @@ function useReceptorTimelineSignals(
     }
 
     history.notes.set(note.id, {
-      emittedAt: note.emittedAt ?? absoluteNow,
+      emittedAt: note.emittedAt ?? currentTime,
       id: note.id,
       intensity: note.intensity,
       slotIndex: note.slotIndex
@@ -890,7 +895,7 @@ function useReceptorTimelineSignals(
 
   signalSustains.forEach((sustain) => {
     const id = getSignalSustainPlaybackId(sustain, currentTime, duration);
-    const startedAt = sustain.startedAt ?? absoluteNow - sustain.age;
+    const startedAt = sustain.startedAt ?? currentTime - sustain.age;
 
     history.sustains.set(id, {
       duration: sustain.duration,
@@ -902,7 +907,7 @@ function useReceptorTimelineSignals(
   });
 
   history.notes.forEach((note, id) => {
-    const elapsed = absoluteNow - note.emittedAt;
+    const elapsed = currentTime - note.emittedAt;
     if (elapsed < -0.05 || elapsed > signalTimelineDefaults.windowSeconds) {
       history.notes.delete(id);
     }
@@ -911,8 +916,8 @@ function useReceptorTimelineSignals(
   history.sustains.forEach((sustain, id) => {
     const endedAt = sustain.startedAt + sustain.duration;
     if (
-      absoluteNow - endedAt > signalTimelineDefaults.windowSeconds ||
-      sustain.startedAt > absoluteNow + 0.05
+      currentTime - endedAt > signalTimelineDefaults.windowSeconds ||
+      sustain.startedAt > currentTime + 0.05
     ) {
       history.sustains.delete(id);
     }
@@ -920,7 +925,7 @@ function useReceptorTimelineSignals(
 
   const notes = Array.from(history.notes.values())
     .map((note) => ({
-      elapsed: absoluteNow - note.emittedAt,
+      elapsed: currentTime - note.emittedAt,
       id: note.id,
       intensity: note.intensity,
       slotIndex: note.slotIndex
@@ -931,7 +936,7 @@ function useReceptorTimelineSignals(
   const sustains = Array.from(history.sustains.values())
     .map((sustain) => ({
       duration: sustain.duration,
-      elapsed: absoluteNow - sustain.startedAt,
+      elapsed: currentTime - sustain.startedAt,
       id: sustain.id,
       intensity: sustain.intensity,
       slotIndex: sustain.slotIndex
@@ -953,6 +958,15 @@ function PostsynapticSignalTimeline({
   notes: TimelineNote[];
   sustains: TimelineSustain[];
 }) {
+  const [compact, setCompact] = useState(() => window.innerWidth <= 640);
+  useEffect(() => {
+    const update = () => setCompact(window.innerWidth <= 640);
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
+  const timelineViewBox = compact
+    ? { ...fullStaff, width: 500, plotLeft: 12, plotRight: 470 }
+    : fullStaff;
   const lineYs = receptorSlots.map(
     (slot) => timelineViewBox.staffTop + slot.slotIndex * timelineViewBox.staffGap
   );
@@ -969,11 +983,11 @@ function PostsynapticSignalTimeline({
         <defs>
           <linearGradient id="timeline-left-fade" x1="0" x2="1" y1="0" y2="0">
             <stop offset="0%" stopColor="var(--timeline-fade-color)" stopOpacity="1" />
-            <stop offset="10%" stopColor="var(--timeline-fade-color)" stopOpacity="0.98" />
-            <stop offset="28%" stopColor="var(--timeline-fade-color)" stopOpacity="0" />
+            <stop offset="3%" stopColor="var(--timeline-fade-color)" stopOpacity="0.98" />
+            <stop offset="16%" stopColor="var(--timeline-fade-color)" stopOpacity="0" />
           </linearGradient>
         </defs>
-        <rect className="timeline-bed" height="126" width="960" x="0" y="0" />
+        <rect className="timeline-bed" height="126" width={timelineViewBox.width} x="0" y="0" />
         <g className="staff-lines" aria-hidden="true">
           {lineYs.map((y, index) => (
             <line
@@ -1039,13 +1053,13 @@ function PostsynapticSignalTimeline({
             const y = lineYs[note.slotIndex] ?? lineYs[Math.floor(lineYs.length / 2)];
             const alpha = Math.max(
               0.18,
-              0.94 - (note.elapsed / signalTimelineDefaults.windowSeconds) * 0.62
+              1 - (note.elapsed / signalTimelineDefaults.windowSeconds) * 0.42
             );
-            const scale = 0.72 + Math.min(0.22, Math.max(0, note.intensity - 1) * 0.24);
+            const scale = 0.87 + Math.min(0.14, Math.max(0, note.intensity - 1) * 0.24);
 
             return (
               <SignalNoteGlyph
-                groupClassName="timeline-note"
+                groupClassName={note.intensity > 1 ? "timeline-note enhanced" : "timeline-note"}
                 key={note.id}
                 opacity={alpha}
                 scale={scale}
@@ -1059,7 +1073,7 @@ function PostsynapticSignalTimeline({
           fill="url(#timeline-left-fade)"
           height="126"
           pointerEvents="none"
-          width="960"
+          width={timelineViewBox.width}
           x="0"
           y="0"
         />
@@ -1078,6 +1092,7 @@ export function SynapseScene({
   onTogglePlaybackRate,
   onToggleTheme,
   playbackRate = 1,
+  run = 0,
   selected,
   themeMode,
   currentTime
@@ -1086,6 +1101,7 @@ export function SynapseScene({
   const audioContextRef = useRef<AudioContext | null>(null);
   const playedNoteIdsRef = useRef(new Set<string>());
   const sustainedToneRefs = useRef(new Map<string, SustainedTone>());
+  const shortTones = useRef(new Set<GainNode>());
   const audioScopeRef = useRef("");
   const lastAudioTimeRef = useRef(currentTime);
   const scenePointerRef = useRef<ScenePointer | null>(null);
@@ -1108,6 +1124,7 @@ export function SynapseScene({
   const timelineScopeKey = useMemo(
     () =>
       [
+        run,
         selected,
         drugBindingSeconds.toFixed(3),
         drugStrength.toFixed(3),
@@ -1121,6 +1138,7 @@ export function SynapseScene({
       frame.duration,
       frame.eventMarkers,
       moleculesPerPulse,
+      run,
       selected
     ]
   );
@@ -1132,8 +1150,8 @@ export function SynapseScene({
     timelineScopeKey
   );
   const releaseVesicles = useMemo(
-    () => buildReleaseVesicles(frame, currentTime),
-    [currentTime, frame]
+    () => buildReleaseVesicles(frame, currentTime, moleculesPerPulse, visualState.presynaptic),
+    [currentTime, frame, moleculesPerPulse, visualState.presynaptic]
   );
   const dendriteActivationGlow = useMemo(
     () => getDendriteActivationGlowSpec(visualState.signalNotes, visualState.signalSustains),
@@ -1141,8 +1159,7 @@ export function SynapseScene({
   );
   const sceneColorVars = {
     "--signal-color": visualPalette.receptor.note,
-    "--signal-color-soft": "rgba(45, 157, 240, 0.28)",
-    "--signal-color-medium": "rgba(45, 157, 240, 0.48)"
+    "--enhanced-color": pamEnhancedReceptorColor
   } as CSSProperties;
 
   const updateSceneTooltip = (nextTooltip: SceneTooltip | null) => {
@@ -1161,11 +1178,14 @@ export function SynapseScene({
     const stageHeight = rect.height || 560;
     const localX = clamp(clientX - rect.left, 0, stageWidth);
     const localY = clamp(clientY - rect.top, 0, stageHeight);
+    const svg = currentTarget.querySelector(".synapse-svg")?.getBoundingClientRect();
     const pointer = {
       localX,
       localY,
-      sceneX: (localX / stageWidth) * 960,
-      sceneY: sceneViewportTop + (localY / stageHeight) * visibleSceneHeight,
+      sceneX: svg?.width ? ((clientX - svg.left) / svg.width) * 960 : (localX / stageWidth) * 960,
+      sceneY: svg?.height
+        ? ((clientY - svg.top) / svg.height) * 560
+        : sceneViewportTop + (localY / stageHeight) * visibleSceneHeight,
       stageHeight,
       stageWidth
     };
@@ -1191,19 +1211,38 @@ export function SynapseScene({
     updateSceneTooltip(null);
   };
 
-  useEffect(() => {
+  // Measure only when display size changes, including while paused.
+  const particles = useRef(visualState.molecules);
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) {
-      return;
-    }
+    const context = canvas?.getContext("2d");
+    if (!canvas || !context) return;
+    const resize = () => {
+      resizeMoleculeCanvasForDisplay(canvas, context);
+      drawTransmitters(
+        context,
+        sceneCanvasViewBox.width,
+        sceneCanvasViewBox.height,
+        particles.current
+      );
+    };
+    resize();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(resize);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, []);
 
-    const context = canvas.getContext("2d");
-    if (!context) {
-      return;
-    }
-
-    const canvasViewBox = resizeMoleculeCanvasForDisplay(canvas, context);
-    drawTransmitters(context, canvasViewBox.width, canvasViewBox.height, visualState.molecules);
+  useLayoutEffect(() => {
+    particles.current = visualState.molecules;
+    const context = canvasRef.current?.getContext("2d");
+    if (context)
+      drawTransmitters(
+        context,
+        sceneCanvasViewBox.width,
+        sceneCanvasViewBox.height,
+        particles.current
+      );
   }, [visualState.molecules]);
 
   useEffect(() => {
@@ -1227,7 +1266,17 @@ export function SynapseScene({
   }, []);
 
   useEffect(() => {
-    if (audioScopeRef.current !== timelineScopeKey) {
+    const reset =
+      audioScopeRef.current !== timelineScopeKey || currentTime < lastAudioTimeRef.current;
+    if (reset || !audioEnabled || isPaused) {
+      for (const gain of shortTones.current) {
+        const now = gain.context.currentTime;
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setTargetAtTime(0.0001, now, 0.008);
+      }
+      shortTones.current.clear();
+    }
+    if (reset) {
       stopAllSustainedTones(sustainedToneRefs, audioContextRef.current);
       playedNoteIdsRef.current = new Set(
         visualState.signalNotes.map((note) =>
@@ -1235,17 +1284,6 @@ export function SynapseScene({
         )
       );
       audioScopeRef.current = timelineScopeKey;
-      lastAudioTimeRef.current = currentTime;
-      return;
-    }
-
-    if (currentTime < lastAudioTimeRef.current - frame.duration * 0.5) {
-      stopAllSustainedTones(sustainedToneRefs, audioContextRef.current);
-      playedNoteIdsRef.current = new Set(
-        visualState.signalNotes.map((note) =>
-          getSignalNotePlaybackId(note, currentTime, frame.duration)
-        )
-      );
       lastAudioTimeRef.current = currentTime;
       return;
     }
@@ -1296,7 +1334,7 @@ export function SynapseScene({
       }
 
       playedNoteIdsRef.current.add(playbackId);
-      playSignalTone(audioContext, note);
+      playSignalTone(audioContext, note, shortTones.current);
     });
   }, [
     audioEnabled,
@@ -1414,7 +1452,7 @@ export function SynapseScene({
               <path d={dendritePath} />
             </clipPath>
             <filter id="dendrite-activation-blur" x="-25%" y="-25%" width="150%" height="150%">
-              <feGaussianBlur stdDeviation="22" />
+              <feGaussianBlur stdDeviation="13" />
             </filter>
           </defs>
           <path
@@ -1424,6 +1462,11 @@ export function SynapseScene({
             stroke="var(--anatomy-axon-stroke)"
             strokeWidth="3.5"
           />
+          {visualState.presynaptic ? (
+            <PresynapticScene state={visualState.presynaptic} time={currentTime} />
+          ) : (
+            <Mitochondrion />
+          )}
           <g className="release-vesicles" aria-hidden="true">
             {releaseVesicles.map((vesicle) => (
               <g key={vesicle.id}>
@@ -1434,7 +1477,7 @@ export function SynapseScene({
                   opacity={vesicle.alpha}
                   r={vesicle.radius}
                 />
-                {vesicle.contentAlpha > 0 &&
+                {vesicle.loaded &&
                   getVesicleTransmitters(vesicle).map((transmitter) => (
                     <circle
                       className="vesicle-transmitter"
@@ -1443,7 +1486,7 @@ export function SynapseScene({
                       data-vesicle-id={vesicle.id}
                       fill={ligandColors.transmitter}
                       key={transmitter.id}
-                      opacity={vesicle.contentAlpha * 0.62}
+                      opacity={transmitter.alpha}
                       r={transmitter.radius}
                     />
                   ))}
@@ -1457,7 +1500,7 @@ export function SynapseScene({
                 {vesicle.fusion > 0 && (
                   <ellipse
                     className="vesicle-fusion"
-                    cx={releaseSite.x + 1}
+                    cx={vesicle.x + 6}
                     cy={vesicle.y}
                     opacity={vesicle.fusion * 0.28}
                     rx={4 + vesicle.fusion * 9}

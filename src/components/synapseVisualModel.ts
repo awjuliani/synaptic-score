@@ -1,3 +1,5 @@
+import { pulseAge } from "../simulation/model";
+import { createPresynapticSampler, type PresynapticState } from "./presynapticModel";
 import type { InterventionId, SimulationFrame } from "../simulation/types";
 
 export interface Point {
@@ -6,6 +8,7 @@ export interface Point {
 }
 
 export type LigandKind =
+  | "maoi"
   | "transmitter"
   | "reuptake_inhibitor"
   | "releaser"
@@ -128,6 +131,7 @@ export interface InterventionVisualConfig {
 }
 
 export interface VisualState {
+  presynaptic?: PresynapticState;
   dockedLigands: DockedLigand[];
   molecules: VisualMolecule[];
   receptorOccupancies: ReceptorOccupancy[];
@@ -249,6 +253,7 @@ export const visualPalette = {
     base: "#b34a6b"
   },
   ligands: {
+    maoi: "#b17a10",
     agonist: "#2d9df0",
     antagonist: "#be6649",
     pam: "#4c8f38",
@@ -274,6 +279,7 @@ export const visualPalette = {
 };
 export const interventionAccentColors = {
   baseline: visualPalette.receptor.inactive,
+  maoi: visualPalette.ligands.maoi,
   reuptake_inhibitor: visualPalette.ligands.reuptake_inhibitor,
   releaser: visualPalette.ligands.releaser,
   agonist: visualPalette.ligands.agonist,
@@ -335,6 +341,21 @@ const easeOutCubic = (value: number) => {
   return 1 - (1 - clamped) ** 3;
 };
 
+export const smoothStep = (fraction: number) => {
+  const t = clamp(fraction);
+  return t * t * (3 - 2 * t);
+};
+
+export const reserveCenter = { x: 153, y: synapseCenterY };
+
+export function fusionSite(index: number, vesicles: number): Point {
+  const offset = (index - (vesicles - 1) / 2) * 56;
+  return {
+    x: boutonCenter.x + Math.sqrt(boutonRadius ** 2 - offset ** 2) - 7,
+    y: synapseCenterY + offset
+  };
+}
+
 const getDendriteMembraneXAtY = (y: number) => {
   const dy = y - dendriteCenter.y;
 
@@ -343,14 +364,6 @@ const getDendriteMembraneXAtY = (y: number) => {
   }
 
   return dendriteCenter.x - Math.sqrt(Math.max(0, dendriteRadius ** 2 - dy ** 2));
-};
-
-const getRepeatingEventAge = (currentTime: number, marker: number, duration: number) => {
-  if (currentTime < marker) {
-    return Number.POSITIVE_INFINITY;
-  }
-
-  return (currentTime - marker) % duration;
 };
 
 const getTargetPoint = (target: BindingTarget) => {
@@ -387,9 +400,7 @@ const getPulseEvents = (
         source: "pulse" as const
       };
     })
-    .filter(
-      (event) => getRepeatingEventAge(currentTime, event.marker, frame.duration) <= historySeconds
-    );
+    .filter((event) => pulseAge(frame, currentTime, event.marker) <= historySeconds);
 
 interface TimedLigandEvent extends LigandEvent {
   emittedAt: number;
@@ -402,7 +413,7 @@ const getAmbientDrugEventsInWindow = (
   config: InterventionVisualConfig,
   historySeconds: number
 ): TimedLigandEvent[] => {
-  if (config.id === "baseline" || config.strength <= 0) {
+  if (config.id === "baseline" || config.id === "maoi" || config.strength <= 0) {
     return [];
   }
 
@@ -508,7 +519,7 @@ const getReturningTransmitterPosition = (
   const diffusionScale = Math.sqrt(Math.max(0, age));
   const phaseA = seeded(seed + 2) * Math.PI * 2;
   const phaseB = seeded(seed + 3) * Math.PI * 2;
-  const startX = receptor.x - 6;
+  const startX = receptor.x - 6 * smoothStep(age / 0.1);
   const startY = receptor.y;
   const targetY = targetTransporter.y + (seeded(seed + 4) - 0.5) * 52;
   const velocityX = -(212 + seeded(seed + 5) * 92);
@@ -1325,8 +1336,11 @@ const buildPulseDescriptors = (
 ) =>
   getPulseEvents(frame, currentTime, moleculeCount, transmitterHistorySeconds).flatMap((event) =>
     Array.from({ length: event.count }, (_, index) => {
-      const age = getRepeatingEventAge(currentTime, event.marker, frame.duration);
-      return makeDescriptor(event, index, age, undefined, currentTime - age);
+      const age = pulseAge(frame, currentTime, event.marker);
+      const emittedAt = currentTime - age;
+      const descriptor = makeDescriptor(event, index, age, undefined, emittedAt);
+      if (emittedAt > event.marker + 1e-6) descriptor.id += "@" + emittedAt.toFixed(3);
+      return descriptor;
     })
   );
 
@@ -1411,18 +1425,20 @@ const buildPositionedVisualMolecule = (
   alphaAge: number,
   radius = descriptor.ligandKind === "transmitter" ? 7.2 : 6.5
 ): VisualMolecule | null => {
-  const membraneX = getDendriteMembraneXAtY(position.y);
-
-  if (position.x >= membraneX) {
-    return null;
-  }
-
-  const membraneFadeStartX = membraneX - 32;
-  const membraneFade =
-    position.x <= membraneFadeStartX
-      ? 1
-      : clamp((membraneX - position.x) / (membraneX - membraneFadeStartX));
-  const alpha = 0.88 * getOpacity(alphaAge) * membraneFade;
+  // Add small, seeded changes of direction between encounters. Capture tests
+  // still use the original paths. Taper the displacement near either membrane.
+  const separation = getDendriteMembraneXAtY(position.y) - position.x;
+  const returning = phase === "drift_to_axon";
+  const released = descriptor.source === "pulse" && alphaAge === descriptor.age;
+  if (separation <= 0 && !returning) return null;
+  const jitter =
+    descriptor.ligandKind === "transmitter"
+      ? smoothStep((separation - 30) / 90) * smoothStep((position.x - 290) / 90) * 7
+      : 0;
+  const seed = descriptor.marker * 1000 + descriptor.index * 41;
+  const membraneFade = returning ? 1 : clamp(separation / 16);
+  const fade = (returning || released) && alphaAge < 0.16 ? 1 : getOpacity(alphaAge);
+  const alpha = 0.94 * fade * membraneFade;
 
   if (alpha <= 0.02) {
     return null;
@@ -1435,7 +1451,12 @@ const buildPositionedVisualMolecule = (
     ligandKind: descriptor.ligandKind,
     origin: getMoleculeOrigin(descriptor),
     phase,
-    position,
+    position: jitter
+      ? {
+          x: position.x + jitter * cyclicNoise(seed, alphaAge, 19, 3),
+          y: position.y + jitter * cyclicNoise(seed + 23, alphaAge, 23, 3)
+        }
+      : position,
     pull: 0,
     radius,
     shape: descriptor.ligandKind === "transmitter" ? "circle" : "rounded_diamond"
@@ -1447,31 +1468,7 @@ const buildVisualMolecule = (
   capture: CaptureCandidate | undefined
 ): VisualMolecule | null => {
   if (capture) {
-    const dockProgress = easeOutCubic(
-      (descriptor.age - capture.age) / synapseVisualTiming.dockSeconds
-    );
-
-    if (dockProgress >= 1) {
-      return null;
-    }
-
-    const target = getTargetPoint(capture.target);
-
-    return {
-      alpha: 1,
-      color: ligandColors[descriptor.ligandKind],
-      id: descriptor.id,
-      ligandKind: descriptor.ligandKind,
-      origin: getMoleculeOrigin(descriptor),
-      phase: "docking",
-      position: {
-        x: lerp(capture.position.x, target.x, dockProgress),
-        y: lerp(capture.position.y, target.y, dockProgress)
-      },
-      pull: 0,
-      radius: descriptor.ligandKind === "transmitter" ? 7.2 + dockProgress * 0.55 : 6.8,
-      shape: descriptor.ligandKind === "transmitter" ? "circle" : "rounded_diamond"
-    };
+    return buildDockingVisualMolecule(descriptor, capture, descriptor.age - capture.age, "docking");
   }
 
   const position = getLigandPosition(descriptor, descriptor.age);
@@ -1507,7 +1504,7 @@ const buildRejectedDrugMolecule = (
   const lateral =
     Math.sin(elapsedSinceEncounter * 8.4 + descriptor.index * 0.9 + rejection.target.slotIndex) *
     15 *
-    (1 - progress);
+    Math.sin(progress * Math.PI);
 
   return {
     alpha: 0.88 * (1 - progress),
@@ -1517,8 +1514,8 @@ const buildRejectedDrugMolecule = (
     origin: getMoleculeOrigin(descriptor),
     phase: "rejected",
     position: {
-      x: rejection.capture.position.x + outward.x * (24 + 86 * progress) + slot.tangent.x * lateral,
-      y: rejection.capture.position.y + outward.y * (24 + 86 * progress) + slot.tangent.y * lateral
+      x: rejection.capture.position.x + outward.x * 110 * progress + slot.tangent.x * lateral,
+      y: rejection.capture.position.y + outward.y * 110 * progress + slot.tangent.y * lateral
     },
     pull: 0,
     radius: 6.8 * (1 - progress * 0.16),
@@ -1558,7 +1555,7 @@ const buildDockingVisualMolecule = (
   elapsedSinceCapture: number,
   phase: MoleculePhase
 ): VisualMolecule | null => {
-  const dockProgress = easeOutCubic(elapsedSinceCapture / synapseVisualTiming.dockSeconds);
+  const dockProgress = smoothStep(elapsedSinceCapture / synapseVisualTiming.dockSeconds);
 
   if (dockProgress >= 1) {
     return null;
@@ -1582,6 +1579,8 @@ const buildDockingVisualMolecule = (
     shape: descriptor.ligandKind === "transmitter" ? "circle" : "rounded_diamond"
   };
 };
+
+export const internalizationDistance = 42;
 
 const buildAbsorbingTransmitterMolecule = (
   descriptor: LigandDescriptor,
@@ -1620,8 +1619,8 @@ const buildAbsorbingTransmitterMolecule = (
     origin: getMoleculeOrigin(descriptor),
     phase: "internalizing",
     position: {
-      x: transporter.x + inwardNormal.x * 42 * progress,
-      y: transporter.y + inwardNormal.y * 42 * progress
+      x: transporter.x + inwardNormal.x * internalizationDistance * progress,
+      y: transporter.y + inwardNormal.y * internalizationDistance * progress
     },
     pull: 0,
     radius: 7.75 * (1 - progress * 0.18),
@@ -1980,6 +1979,100 @@ const createEmptyTransporterOccupancies = (): TransporterOccupancy[] =>
     slotIndex: slot.slotIndex
   }));
 
+// Both the renderer and the intracellular supply use the same successful captures.
+// Trace each distinct path once per configuration, including the return from a receptor.
+const tracePulsePath = (marker: number, index: number) => {
+  const descriptor = makeDescriptor(
+    {
+      count: 1,
+      ligandKind: "transmitter",
+      marker: marker + synapseVisualTiming.releaseDelaySeconds,
+      source: "pulse"
+    },
+    index,
+    transmitterHistorySeconds
+  );
+  const capture = findTransmitterCapture(descriptor, new Set(), new Set());
+  if (!capture) return null;
+  const direct = capture.target.kind === "transporter";
+  const arrival = direct
+    ? capture
+    : findReturningTransporterEncounter(
+        descriptor,
+        capture,
+        synapseVisualTiming.visibleSeconds,
+        [],
+        new Map()
+      )?.capture;
+  return {
+    capture,
+    uptake: arrival && {
+      slot: arrival.target.slotIndex,
+      age:
+        (direct ? 0 : capture.age + transmitterActiveSeconds) +
+        arrival.age +
+        synapseVisualTiming.dockSeconds +
+        synapseVisualTiming.transporterInternalizeSeconds
+    }
+  };
+};
+
+const intracellularCache = new WeakMap<
+  SimulationFrame,
+  {
+    key: string;
+    sample: ReturnType<typeof createPresynapticSampler>;
+  }
+>();
+
+function samplePresynapticState(
+  frame: SimulationFrame,
+  time: number,
+  count: number,
+  config: InterventionVisualConfig
+) {
+  if (config.id !== "baseline" && config.id !== "maoi") return undefined;
+  const strength = config.id === "maoi" ? clamp(config.strength) : 0;
+  const duration = strength > 0 ? getDrugBindingSeconds(config) : 0;
+  const key = [count, strength, duration].join(":");
+  let cached = intracellularCache.get(frame);
+  if (cached?.key !== key) {
+    cached = {
+      key,
+      sample: createPresynapticSampler({
+        frame,
+        base: count,
+        strength,
+        duration,
+        releaseDelay: synapseVisualTiming.releaseDelaySeconds,
+        activeSeconds: transmitterActiveSeconds,
+        historySeconds: transmitterHistorySeconds + synapseVisualTiming.releaseDelaySeconds,
+        trace: tracePulsePath
+      })
+    };
+    intracellularCache.set(frame, cached);
+  }
+  return cached.sample(time);
+}
+
+const buildStoredPulseDescriptors = (state: PresynapticState, time: number) =>
+  state.pulses.flatMap(({ at, marker, count, captures }) => {
+    const emittedAt = at + synapseVisualTiming.releaseDelaySeconds;
+    if (emittedAt > time) return [];
+    const event: LigandEvent = {
+      count,
+      ligandKind: "transmitter",
+      marker: marker + synapseVisualTiming.releaseDelaySeconds,
+      source: "pulse"
+    };
+    return captures.map((capture, index) => {
+      const descriptor = makeDescriptor(event, index, time - emittedAt, undefined, emittedAt);
+      if (at !== marker) descriptor.id += "@" + at.toFixed(3);
+      descriptor.capture = capture;
+      return descriptor;
+    });
+  });
+
 export const sampleVisualState = (
   schedule: VisualSchedule,
   frame: SimulationFrame,
@@ -2051,70 +2144,86 @@ export const sampleVisualState = (
       .map((binding) => binding.target.slotIndex)
   );
 
-  const primaryTransmitterDescriptors = [
-    ...buildPulseDescriptors(frame, currentTime, moleculeCount),
-    ...buildLeakDescriptors(
-      acceptedTransporterDrugDescriptors.filter(
-        (descriptor) => descriptor.ligandKind === "releaser"
-      ),
-      historicalTransporterAssignments,
-      config.id === "releaser" ? config.strength : 0
-    )
-  ];
-  primaryTransmitterDescriptors.forEach((descriptor) => {
-    descriptor.capture = findTransmitterCapture(
-      descriptor,
-      blockedReceptorSlots,
-      blockedTransporterSlots,
-      {
-        assignments: historicalOrthostericDrugAssignments,
-        descriptors: acceptedOrthostericDrugDescriptors
-      },
-      {
-        assignments: historicalTransporterAssignments,
-        descriptors: acceptedTransporterDrugDescriptors
-      }
-    );
-  });
-  const initialTransmitterReceptorAssignments = assignHistoricalSiteCaptures(
-    primaryTransmitterDescriptors,
-    "receptor_orthosteric"
-  );
-  const initialAntagonistReboundAssignments = new Map(
-    primaryTransmitterDescriptors
-      .filter(
-        (descriptor) =>
-          descriptor.capture?.mode === "antagonist_rebound" &&
-          descriptor.age >= descriptor.capture.age
+  const presynaptic = samplePresynapticState(frame, currentTime, moleculeCount, config);
+  const transmitterLifecycleEntries = presynaptic
+    ? buildStoredPulseDescriptors(presynaptic, currentTime).map((descriptor) => ({
+        descriptor,
+        lifecycle: buildTransmitterLifecycle(
+          descriptor,
+          descriptor.capture ?? undefined,
+          blockedReceptorSlots,
+          acceptedTransporterDrugDescriptors,
+          historicalTransporterAssignments
+        )
+      }))
+    : buildExtracellularLifecycles();
+
+  function buildExtracellularLifecycles() {
+    const primaryTransmitterDescriptors = [
+      ...buildPulseDescriptors(frame, currentTime, moleculeCount),
+      ...buildLeakDescriptors(
+        acceptedTransporterDrugDescriptors.filter(
+          (descriptor) => descriptor.ligandKind === "releaser"
+        ),
+        historicalTransporterAssignments,
+        config.id === "releaser" ? config.strength : 0
       )
-      .map((descriptor) => [descriptor.id, descriptor.capture as CaptureCandidate] as const)
-  );
-  const initialTransporterTransmitterAssignments = assignHistoricalSiteCaptures(
-    primaryTransmitterDescriptors,
-    "transporter"
-  );
-  const transmitterLifecycleEntries = primaryTransmitterDescriptors.map((descriptor) => ({
-    descriptor,
-    lifecycle: buildTransmitterLifecycle(
-      descriptor,
-      initialAntagonistReboundAssignments.get(descriptor.id) ??
-        initialTransmitterReceptorAssignments.get(descriptor.id) ??
-        initialTransporterTransmitterAssignments.get(descriptor.id),
-      blockedReceptorSlots,
-      acceptedTransporterDrugDescriptors,
-      historicalTransporterAssignments,
-      [
+    ];
+    primaryTransmitterDescriptors.forEach((descriptor) => {
+      descriptor.capture = findTransmitterCapture(
+        descriptor,
+        blockedReceptorSlots,
+        blockedTransporterSlots,
         {
           assignments: historicalOrthostericDrugAssignments,
           descriptors: acceptedOrthostericDrugDescriptors
         },
         {
-          assignments: initialTransmitterReceptorAssignments,
-          descriptors: primaryTransmitterDescriptors
+          assignments: historicalTransporterAssignments,
+          descriptors: acceptedTransporterDrugDescriptors
         }
-      ]
-    )
-  }));
+      );
+    });
+    const initialTransmitterReceptorAssignments = assignHistoricalSiteCaptures(
+      primaryTransmitterDescriptors,
+      "receptor_orthosteric"
+    );
+    const initialAntagonistReboundAssignments = new Map(
+      primaryTransmitterDescriptors
+        .filter(
+          (descriptor) =>
+            descriptor.capture?.mode === "antagonist_rebound" &&
+            descriptor.age >= descriptor.capture.age
+        )
+        .map((descriptor) => [descriptor.id, descriptor.capture as CaptureCandidate] as const)
+    );
+    const initialTransporterTransmitterAssignments = assignHistoricalSiteCaptures(
+      primaryTransmitterDescriptors,
+      "transporter"
+    );
+    return primaryTransmitterDescriptors.map((descriptor) => ({
+      descriptor,
+      lifecycle: buildTransmitterLifecycle(
+        descriptor,
+        initialAntagonistReboundAssignments.get(descriptor.id) ??
+          initialTransmitterReceptorAssignments.get(descriptor.id) ??
+          initialTransporterTransmitterAssignments.get(descriptor.id),
+        blockedReceptorSlots,
+        acceptedTransporterDrugDescriptors,
+        historicalTransporterAssignments,
+        [
+          {
+            assignments: historicalOrthostericDrugAssignments,
+            descriptors: acceptedOrthostericDrugDescriptors
+          },
+          {
+            assignments: initialTransmitterReceptorAssignments,
+            descriptors: primaryTransmitterDescriptors
+          }
+        ]
+      )
+    }));
+  }
 
   const receptorOccupancies = createEmptyReceptorOccupancies();
   const dockedLigands: DockedLigand[] = [...transporterDocked];
@@ -2150,6 +2259,21 @@ export const sampleVisualState = (
     }
   });
 
+  // The staff, glow and tone all use the occupancy at activation, even if
+  // the modulator subsequently detaches while the note is still visible.
+  function signalIntensity(lock: SignalLock) {
+    const enhanced =
+      config.id === "pam" &&
+      schedule.acceptedBindings.some(
+        (binding) =>
+          binding.ligandKind === "pam" &&
+          binding.target.slotIndex === lock.capture.target.slotIndex &&
+          binding.boundStartAt <= lock.emittedAt &&
+          lock.emittedAt <= binding.boundEndAt
+      );
+    return enhanced ? 2.2 : 1;
+  }
+
   transmitterLifecycleEntries.forEach(({ lifecycle }) => {
     lifecycle.activeLocks.forEach((lock) => {
       const docked = lifecycle.dockedLigands.find(
@@ -2167,7 +2291,7 @@ export const sampleVisualState = (
 
       occupancy.orthosteric = docked;
       occupancy.active = true;
-      occupancy.noteIntensity = occupancy.allosteric?.ligandKind === "pam" ? 2.2 : 1;
+      occupancy.noteIntensity = signalIntensity(lock);
       dockedLigands.push(docked);
     });
   });
@@ -2184,9 +2308,41 @@ export const sampleVisualState = (
     const molecule = buildVisualMolecule(descriptor, capture);
     return molecule ? [molecule] : [];
   });
+  // Match outgoing paths to the vesicles in top-to-bottom order. Only ease
+  // the handoff, leaving the simulation's seeded encounters and IDs intact.
+  const launches = new Map<number, { particle: VisualMolecule; startY: number }[]>();
+  for (const { descriptor, lifecycle } of transmitterLifecycleEntries) {
+    const particle = lifecycle.molecules[0];
+    if (!particle || descriptor.source !== "pulse" || descriptor.age >= 0.19) continue;
+    const group = launches.get(descriptor.age) ?? [];
+    group.push({
+      particle,
+      startY: getPulseTransmitterPosition(descriptor.index, descriptor.marker, 0).y
+    });
+    launches.set(descriptor.age, group);
+  }
+  for (const [age, particles] of launches) {
+    const vesicles = Math.min(3, particles.length);
+    particles.sort((a, b) => a.startY - b.startY);
+    particles.forEach(({ particle }, index) => {
+      const site = fusionSite(Math.floor((index * vesicles) / particles.length), vesicles);
+      const fraction = smoothStep(age / 0.19);
+      particle.position = {
+        x: lerp(site.x, particle.position.x, fraction),
+        y: lerp(site.y, particle.position.y, fraction)
+      };
+      particle.radius = lerp(5.2, particle.radius, fraction);
+    });
+  }
   const transmitterMolecules = transmitterLifecycleEntries.flatMap(
     ({ lifecycle }) => lifecycle.molecules
   );
+  // In the recycling view the inward path continues inside the bouton.
+  if (presynaptic) {
+    for (const molecule of transmitterMolecules) {
+      if (molecule.phase === "internalizing") molecule.alpha = Math.max(0.8, molecule.alpha);
+    }
+  }
   const molecules = [...drugMolecules, ...transmitterMolecules];
 
   transmitterLifecycleEntries.forEach(({ lifecycle }) => {
@@ -2212,8 +2368,7 @@ export const sampleVisualState = (
 
   const transmitterNotes = transmitterLifecycleEntries.flatMap(({ descriptor, lifecycle }) =>
     lifecycle.signalLocks.flatMap((lock): SignalNote[] => {
-      const receptor = receptorOccupancies[lock.capture.target.slotIndex];
-      const intensity = receptor.allosteric?.ligandKind === "pam" ? 2.2 : 1;
+      const intensity = signalIntensity(lock);
       const note = buildTransmitterSignalNote(descriptor, lock, intensity);
       return note && note.alpha > 0.02 ? [note] : [];
     })
@@ -2225,6 +2380,7 @@ export const sampleVisualState = (
   });
 
   return {
+    presynaptic,
     dockedLigands,
     molecules,
     receptorOccupancies,

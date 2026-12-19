@@ -1,5 +1,6 @@
 export type InterventionId =
   | "baseline"
+  | "maoi"
   | "reuptake_inhibitor"
   | "releaser"
   | "agonist"
@@ -29,4 +30,5 @@ export interface SimulationFrame {
   duration: number;
   dt: number;
   eventMarkers: number[];
+  pulseCycleSeconds?: number;
 }

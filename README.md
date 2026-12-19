@@ -17,10 +17,11 @@ The simulation is intentionally qualitative. It is meant to visualize mechanism 
   - Baseline transmission
   - Reuptake inhibitor
   - Releaser
+  - Reversible MAO-A inhibitor (MAOI)
   - Agonist
   - Antagonist
   - Positive allosteric modulator
-- Representative examples for orientation: serotonin/5-HT, Lexapro, MDMA, psilocin (the active form of psilocybin), ketanserin, and oleamide.
+- Representative examples for orientation: serotonin/5-HT, Lexapro, MDMA, moclobemide, psilocin (the active form of psilocybin), ketanserin, and oleamide.
 
 ## Mechanism Model
 
@@ -30,11 +31,20 @@ Interventions are represented as visible ligand/site interactions:
 
 - Reuptake inhibitors bind transporter sites and block uptake at occupied transporters.
 - Releasers bind transporter sites and shift them into a conceptual reverse-transport-like state that leaks endogenous transmitter into the cleft.
+- Moclobemide binds MAO-A on the outer mitochondrial membrane inside the axon. Reuptake continues, and spared serotonin can be packaged for later pulses.
 - Agonists bind receptor orthosteric sites and directly activate receptors.
 - Antagonists bind receptor orthosteric sites and block activation.
 - PAMs bind receptor allosteric sites and amplify later transmitter-driven receptor notes.
 
 This is not a quantitative biological model. Parameter values and paths are chosen for visual clarity and conceptual accuracy.
+
+### Comparing baseline and MAOI
+
+Watch the left side of the synapse for several pulses. In both modes, some returning particles go directly to the reserve and others encounter MAO-A. The model also shows newly synthesized transmitter reaching the enzymes. An active enzyme splits a purple dot into fading fragments. A gold diamond represents moclobemide temporarily blocking that enzyme. Spared particles join the reserve and can fill later vesicles. The other interventions retain their original extracellular model.
+
+The particles-per-pulse slider sets the base load. Recycled particles replace part of that load, with fresh synthesis supplying the balance. Each pulse also draws half of the spared particles, rounded up, with room for up to six extra particles across three vesicles. The visible reserve holds up to 18 particles. These limits and the alternating uptake routes are illustrative choices. Strength controls how often inhibitor molecules arrive, and binding time controls how long each site stays occupied. Neither control changes pulse timing, receptor gain, or audio directly.
+
+Pulse timing stays even across repetitions. The pattern repeats after a whole number of pulses, and the reserve carries over. At 1×, one simulated second takes one second of active playback. Switching to a background tab pauses the clock and sound. Selecting an intervention restarts the simulation, and adjusting a slider recomputes the history under the new settings.
 
 ## Tech Stack
 
@@ -105,6 +115,8 @@ The GitHub Pages deploy workflow runs lint, format check, and tests before build
 ## Project Map
 
 - `src/components/SynapseScene.tsx`: main visualization, canvas drawing, SVG scene, staff timeline, and optional audio.
+- `src/components/presynapticModel.ts` tracks uptake, metabolism, reserves, and pulse loads for baseline and MAOI.
+- `src/components/PresynapticScene.tsx` renders mitochondrial enzymes, intracellular particles, and the reserve.
 - `src/components/synapseVisualModel.ts`: deterministic visual simulation and ligand/site model.
 - `src/components/signalTimelineModel.ts`: pure helper for deriving timeline note history from receptor note events.
 - `src/components/ControlsPanel.tsx`: intervention selector and visual controls.

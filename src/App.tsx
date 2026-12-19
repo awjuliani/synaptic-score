@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ControlsPanel } from "./components/ControlsPanel";
 import { IntroPanel } from "./components/IntroPanel";
 import { KeyConcepts } from "./components/KeyConcepts";
@@ -15,22 +15,78 @@ const prefersReducedMotion = () =>
   typeof window.matchMedia === "function" &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+// Only the live scene subscribes to animation frames. Pause the clock and audio
+// in background tabs so returning to the page never skips a stretch of music.
+function LiveSynapse({
+  params,
+  selected,
+  run,
+  themeMode,
+  onToggleTheme
+}: {
+  params: SimulationParams;
+  selected: InterventionId;
+  run: number;
+  themeMode: ThemeMode;
+  onToggleTheme: () => void;
+}) {
+  const [clock, setClock] = useState({ run, time: 0 });
+  const [isPaused, setIsPaused] = useState(prefersReducedMotion);
+  const [hidden, setHidden] = useState(document.hidden);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const frame = useMemo(() => simulateTransmission(params, SIMULATION_DURATION_SECONDS), [params]);
+
+  useEffect(() => {
+    const update = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+
+  useEffect(() => {
+    if (isPaused || hidden) return;
+    let lastTime = performance.now();
+    let animationId: number;
+    const animate = (now: number) => {
+      const delta = Math.max(0, now - lastTime) / 1000;
+      lastTime = now;
+      setClock((previous) => ({
+        run,
+        time: (previous.run === run ? previous.time : 0) + delta * playbackRate
+      }));
+      animationId = requestAnimationFrame(animate);
+    };
+    animationId = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(animationId);
+  }, [isPaused, hidden, playbackRate, run]);
+
+  return (
+    <SynapseScene
+      currentTime={clock.run === run ? clock.time : 0}
+      run={run}
+      drugBindingSeconds={params.drugBindingSeconds}
+      drugStrength={params.drugStrength}
+      frame={frame}
+      isPaused={isPaused || hidden}
+      moleculesPerPulse={params.moleculesPerPulse}
+      onTogglePaused={() => setIsPaused((paused) => !paused)}
+      onTogglePlaybackRate={() => setPlaybackRate((rate) => (rate === 1 ? 0.5 : 1))}
+      onToggleTheme={onToggleTheme}
+      playbackRate={playbackRate}
+      selected={selected}
+      themeMode={themeMode}
+    />
+  );
+}
+
 function App() {
   const [selected, setSelected] = useState<InterventionId>("baseline");
   const [params, setParams] = useState<SimulationParams>(defaultParams);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [isPaused, setIsPaused] = useState(prefersReducedMotion);
-  const [playbackRate, setPlaybackRate] = useState(1);
+  const [run, setRun] = useState(0);
   const [themeMode, setThemeMode] = useState<ThemeMode>("light");
   const [showIntro, setShowIntro] = useState(true);
-  const controlsPanelRef = useRef<HTMLDivElement | null>(null);
-  const [controlsPanelHeight, setControlsPanelHeight] = useState<number | null>(null);
-
-  const frame = useMemo(() => simulateTransmission(params, SIMULATION_DURATION_SECONDS), [params]);
-
   const handleSelectIntervention = (nextIntervention: InterventionId) => {
     setSelected(nextIntervention);
-    setCurrentTime(0);
+    setRun((value) => value + 1);
   };
 
   useEffect(() => {
@@ -41,58 +97,6 @@ function App() {
     };
   }, [themeMode]);
 
-  useLayoutEffect(() => {
-    const controlsPanel = controlsPanelRef.current;
-    if (!controlsPanel) {
-      return undefined;
-    }
-
-    const updateControlsPanelHeight = () => {
-      const nextHeight = controlsPanel.getBoundingClientRect().height;
-
-      setControlsPanelHeight((previousHeight) =>
-        previousHeight !== null && Math.abs(previousHeight - nextHeight) < 0.5
-          ? previousHeight
-          : nextHeight
-      );
-    };
-
-    updateControlsPanelHeight();
-
-    if (typeof ResizeObserver === "undefined") {
-      return undefined;
-    }
-
-    const observer = new ResizeObserver(updateControlsPanelHeight);
-    observer.observe(controlsPanel);
-
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    let animationId = 0;
-    let lastTime = performance.now();
-
-    const animate = (now: number) => {
-      const delta = (now - lastTime) / 1000;
-      lastTime = now;
-      if (!isPaused) {
-        setCurrentTime((time) => time + delta * 0.72 * playbackRate);
-      }
-      animationId = requestAnimationFrame(animate);
-    };
-
-    animationId = requestAnimationFrame(animate);
-    return () => cancelAnimationFrame(animationId);
-  }, [isPaused, playbackRate]);
-
-  const workspaceStyle =
-    controlsPanelHeight === null
-      ? undefined
-      : ({
-          "--scene-shell-target-height": `${controlsPanelHeight}px`
-        } as CSSProperties);
-
   return (
     <main className="app-shell" data-theme={themeMode}>
       {showIntro && (
@@ -101,34 +105,23 @@ function App() {
         </div>
       )}
       <div className="app-grid">
-        <aside className="left-rail">
-          <div className="controls-host" ref={controlsPanelRef}>
-            <ControlsPanel
-              onChange={setParams}
-              onSelectIntervention={handleSelectIntervention}
-              params={params}
-              selected={selected}
-            />
-          </div>
-          <KeyConcepts />
-        </aside>
-        <section className="workspace" style={workspaceStyle}>
-          <SynapseScene
-            currentTime={currentTime}
-            drugBindingSeconds={params.drugBindingSeconds}
-            drugStrength={params.drugStrength}
-            frame={frame}
-            isPaused={isPaused}
-            moleculesPerPulse={params.moleculesPerPulse}
-            onTogglePaused={() => setIsPaused((paused) => !paused)}
-            onTogglePlaybackRate={() => setPlaybackRate((rate) => (rate === 1 ? 0.5 : 1))}
-            onToggleTheme={() => setThemeMode((mode) => (mode === "dark" ? "light" : "dark"))}
-            playbackRate={playbackRate}
-            selected={selected}
-            themeMode={themeMode}
-          />
-          <VisualGlossary />
-        </section>
+        <LiveSynapse
+          params={params}
+          selected={selected}
+          run={run}
+          themeMode={themeMode}
+          onToggleTheme={() => setThemeMode((mode) => (mode === "dark" ? "light" : "dark"))}
+        />
+        <ControlsPanel
+          onChange={setParams}
+          onSelectIntervention={handleSelectIntervention}
+          params={params}
+          selected={selected}
+        />
+      </div>
+      <div className="reference-grid">
+        <KeyConcepts />
+        <VisualGlossary />
       </div>
       <footer className="app-footer">
         Developed by{" "}

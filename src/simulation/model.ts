@@ -28,6 +28,16 @@ export function simulateTransmission(
   return {
     duration,
     dt,
-    eventMarkers
+    eventMarkers,
+    // Repeat a whole number of beats, independent of the drug schedule window.
+    pulseCycleSeconds: eventMarkers.length * pulsePeriod || duration
   };
+}
+
+// The same occurrence must drive vesicle fusion, release and intracellular recycling.
+export function pulseAge(frame: SimulationFrame, time: number, marker: number) {
+  if (time < marker) return Infinity;
+  const period = frame.pulseCycleSeconds ?? frame.duration;
+  const cycle = Math.floor((time - marker + 1e-9) / period);
+  return Math.max(0, time - (marker + cycle * period));
 }

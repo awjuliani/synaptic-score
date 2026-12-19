@@ -25,6 +25,18 @@ export const interventionProfiles: Record<InterventionId, InterventionProfile> =
       name: "Lexapro (escitalopram)"
     }
   },
+  maoi: {
+    id: "maoi",
+    name: "Monoamine oxidase inhibitor",
+    shortName: "MAOI",
+    subtitle: "Reversible MAO-A inhibition",
+    mechanism:
+      "Moclobemide temporarily blocks MAO-A inside the axon. Less serotonin breaks down, leaving more available to fill vesicles for later pulses.",
+    representativeExample: {
+      mechanismLabel: "A reversible inhibitor of monoamine oxidase A.",
+      name: "Moclobemide"
+    }
+  },
   releaser: {
     id: "releaser",
     name: "Releaser",

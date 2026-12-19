@@ -6,6 +6,7 @@ import {
   ReceptorGlyph,
   TransporterGlyph
 } from "./SynapseGlyphs";
+import { Mitochondrion } from "./PresynapticScene";
 import { interventionProfiles } from "../simulation/profiles";
 import type { InterventionId } from "../simulation/types";
 import {
@@ -72,7 +73,7 @@ const glossaryGroups = [
     entries: [
       {
         description:
-          "The axon bouton is the presynaptic terminal of a neuron. In chemical synapses, this is where electrical activity is converted into vesicle fusion and transmitter release.",
+          "The bouton is the end of the sending axon. An electrical pulse triggers vesicles to release transmitter here.",
         id: "axon-bouton",
         name: "Axon bouton",
         renderGlyph: () => (
@@ -91,7 +92,7 @@ const glossaryGroups = [
       },
       {
         description:
-          "The synaptic cleft is the narrow extracellular gap between presynaptic and postsynaptic membranes. Its small size helps released transmitter rapidly encounter receptors, reuptake transporters, or diffusion paths away from the synapse. Particle paths are simplified to make these encounters easy to follow; real molecules move by diffusion.",
+          "The cleft is the gap between the two cells. Real molecules move by diffusion. The animation simplifies their paths so you can follow them.",
         id: "synaptic-cleft",
         name: "Synaptic cleft",
         renderGlyph: () => (
@@ -116,7 +117,7 @@ const glossaryGroups = [
       },
       {
         description:
-          "A dendrite is a postsynaptic receiving compartment of a neuron. Receptors sit in its membrane, where extracellular ligand binding can be converted into intracellular signaling inside the postsynaptic cell.",
+          "A dendrite receives signals from other neurons. Receptors on its surface respond to molecules in the cleft.",
         id: "dendrite",
         name: "Dendrite",
         renderGlyph: () => (
@@ -144,7 +145,7 @@ const glossaryGroups = [
       },
       {
         description:
-          "Synaptic vesicles are membrane-bound packets that store transmitter inside the presynaptic terminal. When they fuse with the axon membrane, transmitter is released into the cleft in a brief pulse.",
+          "Vesicles store transmitter inside the axon. Each pulse brings them to the membrane, where they fuse and release their contents.",
         id: "release-vesicle",
         name: "Synaptic vesicle",
         renderGlyph: () => (
@@ -156,6 +157,39 @@ const glossaryGroups = [
             <circle className="vesicle-rim" cx="56" cy="41" r="20" />
           </svg>
         )
+      },
+      {
+        id: "mao-a",
+        name: "Mitochondrion and MAO-A",
+        description:
+          "Monoamine oxidase A (MAO-A) breaks down serotonin on the outer mitochondrial membrane. In Baseline and MAOI modes, watch for purple dots splitting into fragments.",
+        renderGlyph: () => (
+          <svg className="glossary-svg" aria-hidden="true" viewBox="0 0 120 82">
+            <g transform="translate(20 -110) scale(.54)">
+              <Mitochondrion />
+            </g>
+          </svg>
+        )
+      },
+      {
+        id: "reserve",
+        name: "Transmitter reserve",
+        description:
+          "Purple dots inside the axon form the reserve for later pulses. It holds recycled serotonin and newly made serotonin that escaped breakdown.",
+        renderGlyph: () => (
+          <svg className="glossary-svg" aria-hidden="true" viewBox="0 0 120 82">
+            {[
+              [44, 34],
+              [63, 29],
+              [77, 42],
+              [57, 46],
+              [44, 57],
+              [66, 60]
+            ].map(([x, y]) => (
+              <LigandGlyph key={x + y} x={x} y={y} ligandKind="transmitter" alpha={0.76} />
+            ))}
+          </svg>
+        )
       }
     ]
   },
@@ -165,7 +199,7 @@ const glossaryGroups = [
     entries: [
       {
         description:
-          "An open receptor has an available orthosteric binding site on the postsynaptic membrane. It is silent until a compatible ligand binds and stabilizes an active signaling state.",
+          "The main, or orthosteric, binding site is free. The receptor stays silent until an activating molecule binds.",
         id: "open-receptor",
         name: "Open receptor",
         renderGlyph: () => (
@@ -178,7 +212,7 @@ const glossaryGroups = [
       },
       {
         description:
-          "An active receptor is currently producing a postsynaptic signal event. This represents ligand binding being converted into downstream cellular signaling, not a spike or action potential — each marker is a stand-in for that signaling, shown here as a compact visual cue.",
+          "An activating molecule has bound to this receptor. Its glow and the note on its staff line mark the same signal.",
         id: "active-receptor",
         name: "Active receptor",
         renderGlyph: () => (
@@ -192,7 +226,7 @@ const glossaryGroups = [
       },
       {
         description:
-          "An antagonist-bound receptor has its orthosteric site occupied but is not activated. That binding site is unavailable while the antagonist is docked, so transmitter cannot use that receptor site to signal.",
+          "An antagonist occupies the main site without activating it. Transmitter must wait for that site to reopen.",
         id: "antagonist-bound-receptor",
         name: "Antagonist-bound receptor",
         renderGlyph: () => (
@@ -210,7 +244,7 @@ const glossaryGroups = [
       },
       {
         description:
-          "An allosteric site is a regulatory binding site separate from the orthosteric transmitter site. Ligands at this site can change how strongly the receptor responds when the main site is activated.",
+          "This second site regulates the receptor. A molecule bound here can change the response to transmitter at the main site.",
         id: "allosteric-site",
         name: "Allosteric site",
         renderGlyph: () => (
@@ -231,7 +265,7 @@ const glossaryGroups = [
     entries: [
       {
         description:
-          "An open reuptake transporter is available to move nearby transmitter back toward the presynaptic side. Transporters help terminate signaling by reducing transmitter in the extracellular space.",
+          "An open transporter brings transmitter back into the axon. This clears it from the cleft.",
         id: "open-transporter",
         name: "Open transporter",
         renderGlyph: () => (
@@ -244,7 +278,7 @@ const glossaryGroups = [
       },
       {
         description:
-          "A blocked transporter is occupied by a reuptake inhibitor in this model. That transporter cannot reuptake or clear transmitter while blocked, so nearby transmitter has more opportunity for additional receptor encounters.",
+          "An inhibitor occupies the transporter. Transmitter stays in the cleft and may reach a receptor again.",
         id: "blocked-transporter",
         name: "Blocked transporter",
         renderGlyph: () => (
@@ -258,7 +292,7 @@ const glossaryGroups = [
       },
       {
         description:
-          "A reversed transporter is represented as outward-facing and releasing transmitter into the cleft. This captures the concept that some drugs can drive transporter-mediated transmitter efflux rather than simple reuptake.",
+          "A releaser can drive transporter-mediated transmitter efflux. The open end faces outward as transmitter enters the cleft.",
         id: "reversed-transporter",
         name: "Reversed transporter",
         renderGlyph: () => (
@@ -279,37 +313,43 @@ const glossaryGroups = [
       ligandEntry(
         "transmitter",
         "Transmitter",
-        "A transmitter is an endogenous neurotransmitter released by a neuron. In this model, transmitter crosses the cleft, briefly binds receptors, and can then be cleared by reuptake transporters or drift away.",
+        "A neuron releases these chemical messengers into the cleft. They can bind receptors, return through transporters, or drift away.",
         "baseline"
       ),
       ligandEntry(
         "reuptake_inhibitor",
         "Reuptake inhibitor",
-        "A reuptake inhibitor is represented as a drug ligand that occupies transporter sites. By blocking transporter-mediated reuptake, it leaves more transmitter available in the cleft for possible receptor encounters.",
+        "An inhibitor blocks a transporter. This leaves more transmitter in the cleft for further receptor encounters.",
         "reuptake_inhibitor"
+      ),
+      ligandEntry(
+        "maoi",
+        "Monoamine oxidase inhibitor (MAOI)",
+        "The gold diamonds temporarily block MAO-A inside the axon. Reuptake continues. More serotonin can reach vesicles, so later pulses can release more particles at the same rhythm.",
+        "maoi"
       ),
       ligandEntry(
         "releaser",
         "Releaser",
-        "A releaser is represented as a drug ligand that changes transporter behavior. Instead of only clearing transmitter through reuptake, the occupied transporter can drive transmitter efflux back into the cleft. This mode represents transporter-mediated efflux; intracellular and vesicular steps are omitted.",
+        "A releaser drives transmitter out through a transporter and reduces reuptake. In this mode, intracellular and vesicular steps are omitted from the efflux model.",
         "releaser"
       ),
       ligandEntry(
         "agonist",
         "Agonist",
-        "An agonist is a ligand that activates a receptor after binding, often at the orthosteric site. In this visualization, agonist binding can create postsynaptic signal events without waiting for a presynaptic transmitter pulse.",
+        "An agonist activates a receptor directly. It can sustain a signal between pulses.",
         "agonist"
       ),
       ligandEntry(
         "antagonist",
         "Antagonist",
-        "An antagonist binds a receptor site without activating the receptor. Because it occupies the orthosteric binding site, it can prevent transmitter or agonists from producing a signal there.",
+        "An antagonist blocks the orthosteric binding site. It produces no signal of its own.",
         "antagonist"
       ),
       ligandEntry(
         "pam",
         "PAM",
-        "A positive allosteric modulator binds a separate regulatory site rather than the orthosteric transmitter site. In this model it does not signal alone, but it can amplify a later transmitter-driven receptor response.",
+        "A positive allosteric modulator strengthens the response to transmitter. A teal note marks that stronger signal.",
         "pam"
       )
     ]
@@ -320,11 +360,10 @@ export function VisualGlossary() {
   return (
     <section aria-labelledby="visual-glossary-title" className="visual-glossary">
       <div className="glossary-heading">
-        <p className="eyebrow">Learning reference</p>
         <h2 id="visual-glossary-title">Visual Glossary</h2>
         <p className="glossary-scope">
-          This scene shows a conventional wiring-style synapse; serotonin can also signal outside
-          tightly defined synaptic junctions.
+          This scene shows one synapse. Serotonin can also signal outside tightly defined synaptic
+          junctions.
         </p>
       </div>
       <div className="glossary-groups">

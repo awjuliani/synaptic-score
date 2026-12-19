@@ -238,9 +238,16 @@ export function ReceptorGlyph({
         fill="none"
         stroke={receptorColors.stroke}
         strokeLinecap="round"
-        strokeWidth={active ? "13" : "10"}
+        strokeWidth={active ? "13" : "9"}
       />
-      <circle cx="31" cy="0" fill={receptorColors.fill} r="14" />
+      <circle
+        cx="31"
+        cy="0"
+        fill={receptorColors.fill}
+        r={active ? 16 : 13}
+        stroke={active ? receptorColors.stroke : "none"}
+        strokeWidth={2.5}
+      />
     </>
   );
 }

@@ -4,6 +4,7 @@ import {
   boutonCenter,
   buildVisualSchedule,
   buildVisualState,
+  fusionSite,
   receptorSlots,
   synapseVisualTiming,
   transporterSlots,
@@ -153,14 +154,14 @@ const collectTransmitterPhases = (states: TimedState[]) => {
 };
 
 describe("synapse visual model", () => {
-  it("defines five receptor slots and two transporter slots with no MAO clearance sites", () => {
+  it("defines five receptor slots and two transporter slots separate from intracellular MAO-A", () => {
     const state = buildVisualState(frame, 1, 7, baselineConfig);
 
     expect(receptorSlots).toHaveLength(5);
     expect(transporterSlots).toHaveLength(2);
     expect(state.receptorOccupancies).toHaveLength(5);
     expect(state.transporterOccupancies).toHaveLength(2);
-    expect(Object.prototype.hasOwnProperty.call(state, "maoOccupancies")).toBe(false);
+    expect(state.presynaptic?.enzymes).toHaveLength(2);
   });
 
   it("produces transmitter signal events only from active receptor captures", () => {
@@ -198,6 +199,38 @@ describe("synapse visual model", () => {
     expect(afterRelease.molecules.some((molecule) => molecule.ligandKind === "transmitter")).toBe(
       true
     );
+  });
+
+  it("starts the outgoing particles at their vesicles in every intervention", () => {
+    for (const id of [
+      "baseline",
+      "maoi",
+      "agonist",
+      "antagonist",
+      "pam",
+      "releaser",
+      "reuptake_inhibitor"
+    ] as const) {
+      const releaseTime = frame.eventMarkers[0] + synapseVisualTiming.releaseDelaySeconds;
+      const released = buildVisualState(frame, releaseTime, 6, {
+        id,
+        strength: 0.5
+      }).molecules.filter((m) => m.origin === "pulse");
+      expect(released).toHaveLength(6);
+      for (let index = 0; index < 3; index++) {
+        const site = fusionSite(index, 3);
+        expect(
+          released.filter((m) => Math.hypot(m.position.x - site.x, m.position.y - site.y) < 0.01)
+        ).toHaveLength(2);
+      }
+      const next = buildVisualState(frame, releaseTime + 0.01, 6, { id, strength: 0.5 });
+      for (const particle of released) {
+        const position = next.molecules.find((m) => m.id === particle.id)!.position;
+        expect(
+          Math.hypot(position.x - particle.position.x, position.y - particle.position.y)
+        ).toBeLessThan(3);
+      }
+    }
   });
 
   it("allows transmitter to reach top and bottom receptors on the curved dendrite", () => {
@@ -288,7 +321,7 @@ describe("synapse visual model", () => {
     expect(localReturningCaptureState).toBeDefined();
   });
 
-  it("fades reuptaken transmitter inward through the transporter after uptake completes", () => {
+  it("moves reuptaken transmitter inward through the transporter toward the reserve", () => {
     const scannedStates = scanStates(frame, 12, baselineConfig);
     const phasesById = collectTransmitterPhases(scannedStates);
     const internalizingState = scannedStates.find(({ state }) =>
@@ -901,6 +934,11 @@ describe("synapse visual model", () => {
 
     expect(pamNoPulseNotes).toBe(0);
     expect(pamNotes.some((note) => note.intensity > 1)).toBe(true);
+    const levels = new Map<string, number>();
+    for (const note of pamNotes) {
+      if (levels.has(note.id)) expect(note.intensity).toBe(levels.get(note.id));
+      levels.set(note.id, note.intensity);
+    }
     scanStates(noPulseFrame, 7, { id: "pam", strength: 1 })
       .find(({ state }) => state.dockedLigands.some((ligand) => ligand.ligandKind === "pam"))
       ?.state.dockedLigands.filter((ligand) => ligand.ligandKind === "pam")
